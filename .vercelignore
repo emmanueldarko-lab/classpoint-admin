@@ -1,0 +1,25 @@
+# Deployed: api/, server/, shared/, src/, public/, prisma/schema.prisma,
+# prisma/migrations/, index.html, package.json, package-lock.json,
+# tsconfig.json, vite.config.ts, tailwind.config.js, postcss.config.js,
+# vercel.json, .env.example
+.git
+.vercel
+.workbuddy-ai
+node_modules
+dist
+coverage
+.vite
+*.log
+.env
+.env.*
+!/.env.example
+prisma/dev.db
+prisma/dev.db-journal
+prisma/test.db
+prisma/test.db-journal
+prisma/schema.sqlite.prisma
+supabase
+tests
+scripts
+README.md
+tsconfig.app.json

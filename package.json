@@ -1,0 +1,59 @@
+{
+  "name": "classpoint",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "dev:api": "tsx watch server/dev.ts",
+    "dev:web": "vite --port 5173 --strictPort",
+    "dev:student": "vite --port 5173 --strictPort",
+    "dev:admin": "vite --port 5174 --strictPort",
+    "build": "prisma generate --schema prisma/schema.prisma && prisma migrate deploy --schema prisma/schema.prisma && vite build",
+    "build:local": "vite build",
+    "build:student": "cross-env APP_TARGET=student vite build",
+    "build:admin": "cross-env APP_TARGET=admin vite build",
+    "start": "vite preview",
+    "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.app.json",
+    "db:postgres:generate": "prisma generate --schema prisma/schema.prisma",
+    "db:sqlite:push": "cross-env DATABASE_URL=file:./dev.db prisma db push --schema prisma/schema.sqlite.prisma --skip-generate",
+    "db:sqlite:generate": "cross-env DATABASE_URL=file:./dev.db prisma generate --schema prisma/schema.sqlite.prisma",
+    "db:sqlite": "node scripts/make-sqlite-schema.mjs && npm run db:sqlite:push && npm run db:sqlite:generate",
+    "db:seed": "cross-env DATABASE_URL=file:./dev.db tsx scripts/seed.ts",
+    "test": "npm run db:sqlite && cross-env DATABASE_URL=file:./test.db vitest run",
+    "posttest": "npm run db:postgres:generate",
+    "test:watch": "cross-env DATABASE_URL=file:./test.db vitest",
+    "size": "node scripts/size-report.mjs"
+  },
+  "dependencies": {
+    "@prisma/client": "^6.19.3",
+    "@supabase/supabase-js": "^2.57.4",
+    "@tanstack/react-query": "^5.90.2",
+    "bcryptjs": "^2.4.3",
+    "dotenv": "^16.6.1",
+    "fflate": "^0.8.2",
+    "lucide-react": "^0.468.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "react-router-dom": "^6.30.1",
+    "zod": "^3.25.76"
+  },
+  "devDependencies": {
+    "@types/bcryptjs": "^2.4.6",
+    "@types/node": "^22.10.2",
+    "@types/react": "^18.3.18",
+    "@types/react-dom": "^18.3.5",
+    "@vitejs/plugin-react": "^4.3.4",
+    "autoprefixer": "^10.4.20",
+    "cross-env": "^7.0.3",
+    "postcss": "^8.4.49",
+    "prisma": "^6.19.3",
+    "tailwindcss": "^3.4.17",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.5",
+    "vitest": "^3.2.4"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

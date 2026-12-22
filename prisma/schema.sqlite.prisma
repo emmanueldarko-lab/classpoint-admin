@@ -1,0 +1,330 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  // Runtime connection. On Supabase use the Transaction pooler URL (port 6543).
+  url       = env("DATABASE_URL")
+  // Direct/Session connection used only by Prisma CLI commands such as
+  // `migrate deploy`, which take a session-level advisory lock.
+}
+
+model Department {
+  id        String   @id @default(cuid())
+  name      String
+  code      String   @unique
+  createdAt DateTime @default(now())
+  users     User[]
+  courses   Course[]
+}
+
+model Semester {
+  id          String   @id @default(cuid())
+  name        String
+  academicYear String
+  startDate   DateTime
+  endDate     DateTime
+  status      String   @default("UPCOMING")
+  createdAt   DateTime @default(now())
+  courses     Course[]
+  enrolments  CourseEnrolment[]
+
+  @@unique([name, academicYear])
+}
+
+model User {
+  id             String   @id @default(cuid())
+  fullName       String
+  studentId      String?  @unique
+  email          String   @unique
+  passwordHash   String
+  role           String   @default("STUDENT")
+  departmentId   String?
+  programme      String?
+  level          String?
+  academicYear   String?
+  accountStatus  String   @default("ACTIVE")
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  department     Department? @relation(fields: [departmentId], references: [id], onDelete: SetNull)
+  enrolments     CourseEnrolment[]
+  administered   CourseAdministrator[]
+  activatedSessions AttendanceSession[] @relation("SessionActivator")
+  attendanceRecords AttendanceRecord[]
+  notifications  Notification[]
+  correctionRequests AttendanceCorrectionRequest[]
+  reviewedCorrections AttendanceCorrectionRequest[] @relation("CorrectionReviewer")
+  auditLogs      AuditLog[]
+  authSessions   AuthSession[]
+  passwordResetTokens PasswordResetToken[]
+  settingsUpdated SystemSetting[]
+
+  @@index([role])
+  @@index([departmentId])
+}
+
+model Course {
+  id          String   @id @default(cuid())
+  courseCode  String   @unique
+  courseTitle String
+  departmentId String
+  creditHours Int      @default(3)
+  semesterId  String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  department  Department @relation(fields: [departmentId], references: [id], onDelete: Restrict)
+  semester    Semester?  @relation(fields: [semesterId], references: [id], onDelete: SetNull)
+  enrolments  CourseEnrolment[]
+  administrators CourseAdministrator[]
+  schedules   LectureSchedule[]
+  sessions    AttendanceSession[]
+  records     AttendanceRecord[]
+
+  @@index([semesterId])
+}
+
+model CourseEnrolment {
+  id            String   @id @default(cuid())
+  studentId     String
+  courseId      String
+  semesterId    String?
+  enrolmentStatus String @default("ACTIVE")
+  createdAt     DateTime @default(now())
+
+  student       User      @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  course        Course    @relation(fields: [courseId], references: [id], onDelete: Cascade)
+  semester      Semester? @relation(fields: [semesterId], references: [id], onDelete: SetNull)
+
+  @@unique([studentId, courseId, semesterId])
+  @@index([courseId])
+}
+
+model CourseAdministrator {
+  id         String   @id @default(cuid())
+  userId     String
+  courseId   String
+  assignedAt DateTime @default(now())
+
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  course     Course   @relation(fields: [courseId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, courseId])
+  @@index([courseId])
+}
+
+model Classroom {
+  id              String   @id @default(cuid())
+  name            String
+  building        String?
+  latitude        Float
+  longitude       Float
+  geofenceRadius  Float    @default(5.15)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  schedules       LectureSchedule[]
+  replacementExceptions ScheduleException[] @relation("ReplacementClassroom")
+  sessions        AttendanceSession[]
+}
+
+model LectureSchedule {
+  id                 String   @id @default(cuid())
+  courseId           String
+  dayOfWeek          Int
+  startTime          String
+  endTime            String
+  classroomId        String
+  effectiveStartDate DateTime
+  effectiveEndDate   DateTime
+  status             String   @default("ACTIVE")
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  course             Course   @relation(fields: [courseId], references: [id], onDelete: Cascade)
+  classroom          Classroom @relation(fields: [classroomId], references: [id], onDelete: Restrict)
+  exceptions         ScheduleException[]
+  sessions           AttendanceSession[]
+
+  @@index([courseId, dayOfWeek])
+  @@index([effectiveStartDate, effectiveEndDate])
+}
+
+model ScheduleException {
+  id                     String   @id @default(cuid())
+  scheduleId             String
+  exceptionDate          DateTime
+  exceptionType          String
+  replacementStartTime   String?
+  replacementEndTime     String?
+  replacementClassroomId String?
+  reason                 String?
+  createdAt              DateTime @default(now())
+
+  schedule               LectureSchedule @relation(fields: [scheduleId], references: [id], onDelete: Cascade)
+  replacementClassroom   Classroom?      @relation("ReplacementClassroom", fields: [replacementClassroomId], references: [id], onDelete: SetNull)
+
+  @@unique([scheduleId, exceptionDate])
+  @@index([exceptionDate])
+}
+
+model AttendanceSession {
+  id              String    @id @default(cuid())
+  courseId        String
+  scheduleId      String?
+  activatedBy     String
+  classroomId     String
+  latitude        Float
+  longitude       Float
+  gpsAccuracy     Float
+  geofenceRadius  Float
+  durationMinutes Int
+  sessionDate     DateTime
+  startTime       DateTime  @default(now())
+  expiryTime      DateTime
+  closedAt        DateTime?
+  status          String    @default("ACTIVE")
+  finalisedAt     DateTime?
+  createdAt       DateTime  @default(now())
+
+  course          Course          @relation(fields: [courseId], references: [id], onDelete: Restrict)
+  schedule        LectureSchedule? @relation(fields: [scheduleId], references: [id], onDelete: SetNull)
+  activator       User            @relation("SessionActivator", fields: [activatedBy], references: [id], onDelete: Restrict)
+  classroom       Classroom       @relation(fields: [classroomId], references: [id], onDelete: Restrict)
+  records         AttendanceRecord[]
+  liveCount       AttendanceLiveCount?
+
+  @@index([status, expiryTime])
+  @@index([courseId, sessionDate])
+}
+
+model AttendanceRecord {
+  id                   String    @id @default(cuid())
+  sessionId            String
+  courseId             String
+  studentId            String
+  attendanceDate       DateTime
+  status               String
+  markedAt             DateTime?
+  verificationDistance Float?
+  reportedGpsAccuracy  Float?
+  verificationResult   String?
+  finalisedAt          DateTime?
+  correctionReason     String?
+  source               String    @default("STUDENT")
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  session              AttendanceSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  course               Course            @relation(fields: [courseId], references: [id], onDelete: Restrict)
+  student              User              @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  correctionRequests   AttendanceCorrectionRequest[]
+
+  @@unique([sessionId, studentId])
+  @@index([studentId, attendanceDate])
+  @@index([courseId, attendanceDate])
+  @@index([status])
+}
+
+model AttendanceLiveCount {
+  sessionId    String   @id
+  presentCount Int      @default(0)
+  updatedAt    DateTime @updatedAt
+
+  session      AttendanceSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+}
+
+model Notification {
+  id         String   @id @default(cuid())
+  userId     String
+  title      String
+  message    String
+  type       String   @default("INFO")
+  readStatus Boolean  @default(false)
+  relatedId  String?
+  createdAt  DateTime @default(now())
+
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, readStatus])
+}
+
+model AttendanceCorrectionRequest {
+  id                  String    @id @default(cuid())
+  studentId           String
+  attendanceRecordId  String
+  reason              String
+  requestedStatus     String    @default("PRESENT")
+  status              String    @default("PENDING")
+  reviewedBy          String?
+  reviewedAt          DateTime?
+  createdAt           DateTime  @default(now())
+
+  student             User              @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  attendanceRecord    AttendanceRecord  @relation(fields: [attendanceRecordId], references: [id], onDelete: Cascade)
+  reviewer            User?             @relation("CorrectionReviewer", fields: [reviewedBy], references: [id], onDelete: SetNull)
+
+  @@index([status])
+}
+
+model AuditLog {
+  id           String   @id @default(cuid())
+  actorId      String?
+  action       String
+  resourceType String
+  resourceId   String?
+  details      String?
+  createdAt    DateTime @default(now())
+
+  actor        User?    @relation(fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([action, createdAt])
+}
+
+model AuthSession {
+  id        String    @id @default(cuid())
+  userId    String
+  tokenHash String    @unique
+  expiresAt DateTime
+  revokedAt DateTime?
+  createdAt DateTime  @default(now())
+
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model PasswordResetToken {
+  id        String    @id @default(cuid())
+  userId    String
+  tokenHash String    @unique
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model RateLimit {
+  id          String   @id @default(cuid())
+  key         String   @unique
+  count       Int      @default(0)
+  windowStart DateTime @default(now())
+  expiresAt   DateTime
+
+  @@index([expiresAt])
+}
+
+model SystemSetting {
+  id        String   @id @default(cuid())
+  key       String   @unique
+  value     String
+  updatedBy String?
+  updatedAt DateTime @updatedAt
+
+  updatedByUser User? @relation(fields: [updatedBy], references: [id], onDelete: SetNull)
+}
