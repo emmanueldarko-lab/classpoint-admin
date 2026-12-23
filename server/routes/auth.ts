@@ -25,7 +25,7 @@ import { validatePasswordPolicy } from "../security/password.js";
 import { logAuthEvent } from "../security/auth-log.js";
 import { generateEmailCode, hashEmailCode, sendEmail, sendVerificationCodeEmail } from "../security/email.js";
 import { normalizeStudentId, verifyStudentRegistry } from "../security/registry.js";
-import { getSettingNumber, SETTING_DEFAULTS } from "../security/settings.js";
+import { getSettingBool, getSettingNumber, SETTING_DEFAULTS } from "../security/settings.js";
 import { generateTotpSecret, otpauthUrl, verifyTotp } from "../security/totp.js";
 import { sha256Hex } from "../security/crypto.js";
 
@@ -111,10 +111,21 @@ export async function handleAuthRoutes(request: Request, path: string, method: s
       throw new ApiError(400, policyError, "WEAK_PASSWORD");
     }
 
-    const registry = await verifyStudentRegistry(studentId, body.fullName);
-    if (!registry.ok || !registry.entry) {
-      await logAuthEvent({ identifier: studentId, eventType: "REGISTRATION_STARTED", status: "FAILURE", failureCategory: `STUDENT_ID_${registry.reason || "NOT_VERIFIED"}`, request });
-      throw new ApiError(400, STUDENT_ID_UNVERIFIED, "STUDENT_ID_NOT_VERIFIED");
+    // Registry lookup is disabled by default so students can register with
+    // their own valid-format Student ID. Flip the `student_id_verification`
+    // setting to "1" to require the ID and name to match the university register.
+    const registryVerificationEnabled = await getSettingBool(
+      "student_id_verification",
+      SETTING_DEFAULTS.student_id_verification,
+    );
+    let registryEntry: { departmentId: string | null; programme: string | null; level: string | null } | null = null;
+    if (registryVerificationEnabled) {
+      const registry = await verifyStudentRegistry(studentId, body.fullName);
+      if (!registry.ok || !registry.entry) {
+        await logAuthEvent({ identifier: studentId, eventType: "REGISTRATION_STARTED", status: "FAILURE", failureCategory: `STUDENT_ID_${registry.reason || "NOT_VERIFIED"}`, request });
+        throw new ApiError(400, STUDENT_ID_UNVERIFIED, "STUDENT_ID_NOT_VERIFIED");
+      }
+      registryEntry = registry.entry;
     }
 
     const now = new Date();
@@ -133,11 +144,54 @@ export async function handleAuthRoutes(request: Request, path: string, method: s
     }
 
     const existingById = await prisma.user.findUnique({ where: { studentId } });
+    const existingByEmail = await prisma.user.findUnique({ where: { email } });
+
+    // The same person re-submitting an unfinished sign-up (for example after
+    // clicking "Start over" following a failed face capture) should resume
+    // where they left off instead of being blocked as a duplicate. Both the
+    // student ID and email must belong to the same pending account and the
+    // password must match, so this cannot be used to take over an account.
+    if (
+      existingById &&
+      existingByEmail &&
+      existingById.id === existingByEmail.id &&
+      existingById.accountStatus === "PENDING_VERIFICATION"
+    ) {
+      const passwordMatches = await verifyPassword(body.password, existingById.passwordHash);
+      if (passwordMatches) {
+        const registrationToken = newToken(32);
+        const ttlHours = await getSettingNumber("registration_ttl_hours", SETTING_DEFAULTS.registration_ttl_hours);
+        const resumed = await prisma.user.update({
+          where: { id: existingById.id },
+          data: {
+            registrationTokenHash: hashToken(registrationToken),
+            registrationExpiresAt: new Date(now.getTime() + ttlHours * 60 * 60 * 1000),
+          },
+        });
+        let emailDelivery = "NONE";
+        let code = "";
+        if (!resumed.emailVerifiedAt) {
+          const issued = await issueEmailCode(resumed);
+          emailDelivery = issued.delivery;
+          code = issued.code;
+        }
+        await audit(resumed.id, "USER_REGISTRATION_RESUMED", "user", resumed.id, { studentId, email });
+        await logAuthEvent({ userId: resumed.id, identifier: email, eventType: "REGISTRATION_RESUMED", status: "SUCCESS", request });
+        return ok({
+          registrationToken,
+          email: resumed.email,
+          studentId: resumed.studentId,
+          next: resumed.emailVerifiedAt ? "FACE_ENROLMENT" : "VERIFY_EMAIL",
+          emailDelivery: emailDelivery === "RESEND" || emailDelivery === "WEBHOOK" ? "EMAIL" : emailDelivery,
+          ...devCodeField(emailDelivery, code),
+        });
+      }
+    }
+
     if (existingById) {
       await logAuthEvent({ userId: existingById.id, identifier: studentId, eventType: "REGISTRATION_STARTED", status: "FAILURE", failureCategory: "STUDENT_ID_TAKEN", request });
       throw new ApiError(409, STUDENT_ID_TAKEN, "STUDENT_ID_TAKEN");
     }
-    const existingByEmail = await prisma.user.findUnique({ where: { email } });
     if (existingByEmail) {
       await logAuthEvent({ userId: existingByEmail.id, identifier: email, eventType: "REGISTRATION_STARTED", status: "FAILURE", failureCategory: "EMAIL_TAKEN", request });
       throw new ApiError(409, "Registration failed. This email address has already been registered.", "EMAIL_TAKEN");
@@ -157,9 +211,9 @@ export async function handleAuthRoutes(request: Request, path: string, method: s
           phone: body.phone.trim(),
           passwordHash,
           role: "STUDENT",
-          departmentId: body.departmentId || registry.entry.departmentId || null,
-          programme: body.programme || registry.entry.programme || null,
-          level: body.level || registry.entry.level || null,
+          departmentId: body.departmentId || registryEntry?.departmentId || null,
+          programme: body.programme || registryEntry?.programme || null,
+          level: body.level || registryEntry?.level || null,
           academicYear: body.academicYear || null,
           accountStatus: "PENDING_VERIFICATION",
           consentAcceptedAt: now,

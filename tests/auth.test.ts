@@ -111,24 +111,66 @@ describe("authentication, registration and role-based access", () => {
     expect(await prisma.user.count({ where: { studentId: "PU2002" } })).toBe(1);
   });
 
-  it("rejects student IDs that are not on the university register or whose name does not match", async () => {
+  it("resumes an unfinished registration when the same student re-enters their details", async () => {
+    await addRegistryEntry("PU2003", "Adwoa Serwaa");
+    const payload = registrationPayload("PU2003", "Adwoa Serwaa", "adwoa@test.dev");
+    const first = await call("/api/auth/register/start", { method: "POST", body: payload });
+    expect(first.status).toBe(201);
+
+    // A wrong password must not expose or take over the pending account.
+    const wrongPassword = await call("/api/auth/register/start", {
+      method: "POST",
+      body: registrationPayload("PU2003", "Adwoa Serwaa", "adwoa@test.dev", {
+        password: "WrongPass#2026",
+        confirmPassword: "WrongPass#2026",
+      }),
+    });
+    expect(wrongPassword.status).toBe(409);
+    expect(wrongPassword.body.error.code).toBe("STUDENT_ID_TAKEN");
+
+    const resumed = await call("/api/auth/register/start", { method: "POST", body: payload });
+    expect(resumed.status).toBe(200);
+    expect(resumed.body.data.next).toBe("VERIFY_EMAIL");
+    expect(resumed.body.data.devCode).toMatch(/^\d{6}$/);
+    expect(await prisma.user.count({ where: { studentId: "PU2003" } })).toBe(1);
+
+    const verify = await call("/api/auth/register/verify-email", {
+      method: "POST",
+      body: { registrationToken: resumed.body.data.registrationToken, code: resumed.body.data.devCode },
+    });
+    expect(verify.status).toBe(200);
+
+    const afterEmail = await call("/api/auth/register/start", { method: "POST", body: payload });
+    expect(afterEmail.status).toBe(200);
+    expect(afterEmail.body.data.next).toBe("FACE_ENROLMENT");
+    expect(afterEmail.body.data.devCode).toBeUndefined();
+  });
+
+  it("lets students register with their own Student ID without a register lookup", async () => {
     const unknown = await call("/api/auth/register/start", {
       method: "POST",
-      body: registrationPayload("GHOST-1", "Ama Mensah", "ghost@test.dev"),
+      body: registrationPayload("GHOST-1", "Ama Mensah", "ghost@test.dev", { programme: "Information Technology", level: "200" }),
     });
-    expect(unknown.status).toBe(400);
-    expect(unknown.body.error.code).toBe("STUDENT_ID_NOT_VERIFIED");
-    expect(unknown.body.error.message).toBe("We could not verify your Student ID. Please check your details or contact the university administrator.");
+    expect(unknown.status).toBe(201);
+    expect(unknown.body.data.next).toBe("VERIFY_EMAIL");
 
+    const created = await prisma.user.findUniqueOrThrow({ where: { studentId: "GHOST-1" } });
+    expect(created.accountStatus).toBe("PENDING_VERIFICATION");
+    expect(created.programme).toBe("Information Technology");
+    expect(created.level).toBe("200");
+
+    // A name that differs from any register entry is also accepted.
     await addRegistryEntry("PU3003", "Ama Mensah");
-    const wrongName = await call("/api/auth/register/start", {
+    const otherName = await call("/api/auth/register/start", {
       method: "POST",
       body: registrationPayload("PU3003", "Kofi Boateng", "kofi@test.dev"),
     });
-    expect(wrongName.status).toBe(400);
-    expect(wrongName.body.error.code).toBe("STUDENT_ID_NOT_VERIFIED");
-    expect(wrongName.body.error.message).toBe("We could not verify your Student ID. Please check your details or contact the university administrator.");
-    expect(await prisma.user.findUnique({ where: { studentId: "PU3003" } })).toBeNull();
+    expect(otherName.status).toBe(201);
+    expect(otherName.body.data.next).toBe("VERIFY_EMAIL");
+    expect(await prisma.user.findUniqueOrThrow({ where: { studentId: "PU3003" } })).toMatchObject({
+      fullName: "Kofi Boateng",
+      accountStatus: "PENDING_VERIFICATION",
+    });
   });
 
   it("enforces the strong password policy at registration", async () => {
